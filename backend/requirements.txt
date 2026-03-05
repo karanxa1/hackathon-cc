@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+chromadb
+ollama
+pdf2image
+Pillow
+openai
+langchain-text-splitters
+pydantic>=2.0
+python-dotenv
+python-multipart
