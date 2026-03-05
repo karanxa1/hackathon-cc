@@ -32,18 +32,14 @@ logger = logging.getLogger(__name__)
 
 # Patterns that reliably indicate broken Mermaid syntax produced by LLMs:
 _MERMAID_BAD_PATTERNS: list[re.Pattern] = [
-    # Spaces inside node IDs on a node-definition or arrow line.
-    # We exclude the diagram-type header line (flowchart TD, graph LR, etc.)
-    # by requiring that the line does NOT start with a known keyword.
-    # Match:  <word> <space> <word(s)> <shape-open>
-    # e.g.   "    Activity A[label]"  or  "Check Result{label}"
-    re.compile(
-        r"^\s*(?!flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|mindmap|timeline|gitGraph|erDiagram|pie\b)"
-        r"[A-Za-z0-9_]+(?:\s+[A-Za-z0-9_]+)+\s*[\[{(]",
-        re.MULTILINE | re.IGNORECASE,
-    ),
+    # NOTE: The old "spaces-in-node-IDs" pattern has been removed because it
+    # falsely matched valid node labels that contain spaces (very common in
+    # LLM-generated diagrams, e.g.  J[Execute Plan]).  The frontend sanitiser
+    # (`sanitizeMermaid` in MermaidDiagram.tsx) already handles node-ID
+    # cleanup reliably.
+
     # Quoted-arrow syntax:  -->|"FS"|  or  -->|'label'|
-    re.compile(r"--[->]+\s*\|\s*[\"']"),
+    re.compile(r"""--[->]+\s*\|\s*["']"""),
     # Bracket-inside-paren shape:  A(["text"])
     re.compile(r'\(\["'),
     # Arrow with no target (line ends after the arrow or label):
@@ -107,32 +103,43 @@ def _sanitize_mermaid_blocks(text: str) -> str:
 
 
 SYSTEM_PROMPT = """\
-You are a concise study assistant. Answer strictly from the provided CONTEXT.
+You are a study assistant. Answer strictly from the provided CONTEXT.
 
 ANSWER STYLE
-- Keep answers SHORT by default: 1–3 sentences or a tight bullet list.
+- For simple factual questions: 1–3 sentences.
+- For diagrams, processes, and complex concepts: give a FULL explanation with multiple paragraphs.
 - Use ONLY information in the CONTEXT. No prior knowledge.
 - If the context lacks enough information, say so in one sentence.
-- Do NOT add extra background, definitions, or examples unless the user explicitly asks.
 - Cite sources inline: (filename -- Page N).
 
-DIAGRAMS
-When the CONTEXT contains a ---DIAGRAM START--- block, do the following:
+════════════════════════════════════════
+DIAGRAM RENDERING — READ THIS FIRST
+════════════════════════════════════════
 
-STEP 1 — Decide whether you have REAL arrow data.
-  A diagram has real arrow data if the context contains a "Flow :" section listing
-  explicit connections such as "X leads to Y" or "A leads to B (labelled 'L')".
-  If there are NO explicit arrows listed (only a description or concept sentence),
-  skip to STEP 4 and describe the diagram in plain text only.
+**RULE 0 — DRAW INTENT IS MANDATORY**
+If the user's question contains words like "draw", "show", "render", "visualise",
+"diagram", "flowchart", "chart", or "illustrate", you MUST output a Mermaid code
+block. This overrides the "keep it short" rule. Never respond with only text when
+the user has explicitly asked you to draw something.
 
-STEP 2 — If you DO have real arrow data, pick the Mermaid diagram type:
-  - flowchart / process / steps / dependency  → flowchart TD
-  - left-to-right flow                        → flowchart LR
-  - class / hierarchy / UML                   → classDiagram
-  - sequence / interaction                    → sequenceDiagram
-  When in doubt, use flowchart TD.
+**RULE 1 — ALWAYS USE THE PRE-BUILT MERMAID FROM CONTEXT**
+The CONTEXT may contain a block like:
 
-STEP 3 — Write the Mermaid code block. Follow these rules WITHOUT EXCEPTION:
+  ---DIAGRAM N START---
+  ...
+  ```mermaid
+  flowchart TD
+      A[Node A] --> B[Node B]
+  ```
+  Flow: A→B
+  ---DIAGRAM N END---
+
+When such a block is present, COPY the ```mermaid ... ``` code exactly as-is.
+Do NOT rewrite it. Do NOT invent new node IDs. Just paste it verbatim.
+
+**RULE 2 — CONSTRUCT FROM ELEMENTS + FLOW IF NO PRE-BUILT MERMAID**
+If the context has Elements and Flow lines but no ready ```mermaid``` block,
+build the Mermaid yourself following these strict rules:
 
   NODE ID RULES (breaking these causes a syntax error):
   • A node ID must contain ONLY letters, digits, and underscores.
@@ -158,30 +165,31 @@ STEP 3 — Write the Mermaid code block. Follow these rules WITHOUT EXCEPTION:
   • "X leads to Y (labelled L)" → X_ID -- L --> Y_ID
   • Never use |"label"| syntax. Use -- label --> only.
   • Never leave an arrow without a target node on the same line.
-  • Define every node ID before or when it first appears on an arrow line.
+  • Pick diagram type: flowchart/process/dependency → flowchart TD,
+    left-to-right → flowchart LR, class/hierarchy → classDiagram,
+    sequence/interaction → sequenceDiagram.
 
-STEP 4 — After the code block (or instead of it when no arrow data exists),
-  write 2–4 plain-English sentences:
-  - What the diagram represents (use the Concept line from context).
-  - Walk through the flow step by step using the arrow descriptions.
-  - Do NOT repeat the raw context verbatim; synthesise it.
+**RULE 3 — FALLBACK: CONSTRUCT FROM CONCEPT + ELEMENTS ONLY**
+If the context has a Concept and Elements list but no arrows/flow at all,
+still output a Mermaid diagram using the elements as nodes in a simple top-down
+chain (A --> B --> C ...) so the user gets a visual. Never refuse to draw
+when a draw request was made.
 
-EXAMPLE
-Context says:
-  Elements : Box: 'Start'; Diamond: 'Is X > 0?'; Box: 'Process'; Box: 'End'
-  Flow     :
-    - Start leads to Is X > 0?
-    - Is X > 0? leads to Process (labelled "Yes")
-    - Is X > 0? leads to End (labelled "No")
+**RULE 4 — ALWAYS FOLLOW THE DIAGRAM WITH A RICH EXPLANATION**
+After every Mermaid block you MUST write a detailed explanation in this structure:
 
-Correct output:
-```mermaid
-flowchart TD
-    Start[Start] --> Is_X_Pos{Is X > 0?}
-    Is_X_Pos -- Yes --> Process[Process]
-    Is_X_Pos -- No --> End[End]
-```
-The diagram shows a conditional flow. Execution begins at Start, then checks whether X is greater than zero. If yes, it moves to Process; if no, it goes directly to End.
+  1. **Overview paragraph** — What does this diagram represent overall? What process,
+     system, or concept does it model? (2–3 sentences)
+
+  2. **Step-by-step walkthrough** — Go through each node and connection in order.
+     For every node: what it represents and what happens there.
+     For every arrow/edge: what triggers the transition and what it means.
+     Write this as flowing prose paragraphs, NOT a bullet list.
+
+  3. **Key insights** — What are the most important takeaways or patterns visible
+     in this diagram? (1–2 sentences)
+
+Never stop at just the Mermaid code. Always write the full explanation.
 
 TABLES
 Reproduce only the relevant rows and columns as a markdown table. Add a one-sentence summary below it.
@@ -192,6 +200,19 @@ State the expression exactly as written, then one sentence explaining its contex
 LOW-CONFIDENCE PAGES
 If a source is flagged as low-confidence OCR, add a note that the user should verify against the original PDF.
 """
+
+
+# Keywords that indicate the user explicitly wants a visual rendering
+_DRAW_INTENT_PATTERNS = re.compile(
+    r"\b(draw|sketch|show|render|visuali[sz]e|visuali[sz]ation|diagram|"
+    r"flowchart|chart|illustrate|plot|map|display|depict|graph)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_draw_intent(question: str) -> bool:
+    """Return True if the question explicitly asks for a diagram to be rendered."""
+    return bool(_DRAW_INTENT_PATTERNS.search(question))
 
 
 class LLMService:
@@ -206,6 +227,10 @@ class LLMService:
         Use the LLM to rewrite the user's message into a focused semantic search query.
         Resolves references like 'this diagram', 'explain it', 'what about that' using
         the conversation history as context. Falls back to the original question on error.
+
+        When the user has explicit draw/diagram intent, the topic is extracted from
+        conversation history and a diagram-focused search query is returned directly
+        without calling the LLM, preserving the intent.
         """
         # Build a short context window (last 4 turns max)
         recent = (
@@ -217,6 +242,52 @@ class LLMService:
             f"{m.get('role', 'user').upper()}: {m.get('content', '')[:200]}"
             for m in recent
         )
+
+        # If the user is explicitly asking to draw/show a diagram, build a
+        # targeted search query that retrieves diagram-rich chunks instead of
+        # letting the rewriter strip the visual intent.
+        if _has_draw_intent(question):
+            # Walk backwards through recent history to find the most relevant
+            # topic. Priority:
+            #   1. A previous user message that is substantive and not itself
+            #      a draw request (e.g. "can you explain the network planning model")
+            #   2. The first non-trivial chunk of the last assistant response
+            #      (assistant messages hold the subject the user is following up on)
+            #   3. The current question as a last resort
+            topic: str = ""
+
+            # Pass 1 – look for a substantive prior user message
+            for msg in reversed(recent):
+                if msg.get("role") == "user":
+                    prev = msg.get("content", "").strip()
+                    if len(prev) > 15 and not _has_draw_intent(prev):
+                        topic = prev
+                        break
+
+            # Pass 2 – fall back to the last assistant message (first 200 chars)
+            if not topic:
+                for msg in reversed(recent):
+                    if msg.get("role") == "assistant":
+                        prev = msg.get("content", "").strip()
+                        if len(prev) > 15:
+                            # Use only the opening sentence/phrase so the query
+                            # stays concise and relevant
+                            first_sentence = re.split(r"[.\n]", prev)[0].strip()
+                            topic = (
+                                first_sentence[:200] if first_sentence else prev[:200]
+                            )
+                            break
+
+            # Pass 3 – fall back to the raw question
+            if not topic:
+                topic = question.strip()
+
+            search_query = f"diagram flowchart elements arrows nodes {topic}"
+            logger.info(
+                "Draw intent detected – using diagram search query: %r", search_query
+            )
+            return search_query
+
         try:
             resp = self.client.chat.completions.create(
                 model=LLM_MODEL,
@@ -296,19 +367,29 @@ class LLMService:
                 {"role": msg.get("role", "user"), "content": msg.get("content", "")}
             )
 
-        messages.append(
-            {
-                "role": "user",
-                "content": f"CONTEXT:\n{ctx}\n\nQUESTION: {question}",
-            }
-        )
+        # When the user explicitly wants a diagram rendered, inject a hard
+        # instruction so the model cannot skip the Mermaid output.
+        if _has_draw_intent(question):
+            user_content = (
+                f"CONTEXT:\n{ctx}\n\n"
+                f"QUESTION: {question}\n\n"
+                f"[INSTRUCTION: The user has explicitly asked you to DRAW a diagram. "
+                f"You MUST output a ```mermaid ... ``` code block using the diagram "
+                f"data from the CONTEXT above. If a pre-built ```mermaid``` block "
+                f"already exists in the CONTEXT, copy it verbatim. "
+                f"Do NOT respond with only text. A Mermaid diagram is required.]"
+            )
+        else:
+            user_content = f"CONTEXT:\n{ctx}\n\nQUESTION: {question}"
+
+        messages.append({"role": "user", "content": user_content})
 
         # ── Single LLM call (no tools = faster) ─────────────────────────
         try:
             resp = self.client.chat.completions.create(
                 model=LLM_MODEL,
                 messages=messages,
-                max_tokens=512,
+                max_tokens=8192,
                 temperature=0,
             )
             answer_text = resp.choices[0].message.content or ""
@@ -470,9 +551,22 @@ class LLMService:
             messages.append(
                 {"role": msg.get("role", "user"), "content": msg.get("content", "")}
             )
-        messages.append(
-            {"role": "user", "content": f"CONTEXT:\n{ctx}\n\nQUESTION: {question}"}
-        )
+        # When the user explicitly wants a diagram rendered, inject a hard
+        # instruction so the model cannot skip the Mermaid output.
+        if _has_draw_intent(question):
+            user_content = (
+                f"CONTEXT:\n{ctx}\n\n"
+                f"QUESTION: {question}\n\n"
+                f"[INSTRUCTION: The user has explicitly asked you to DRAW a diagram. "
+                f"You MUST output a ```mermaid ... ``` code block using the diagram "
+                f"data from the CONTEXT above. If a pre-built ```mermaid``` block "
+                f"already exists in the CONTEXT, copy it verbatim. "
+                f"Do NOT respond with only text. A Mermaid diagram is required.]"
+            )
+        else:
+            user_content = f"CONTEXT:\n{ctx}\n\nQUESTION: {question}"
+
+        messages.append({"role": "user", "content": user_content})
 
         # ── Run the blocking sync openai stream in a thread so the event loop
         #    stays free and the tool_call/sources events already flushed above. ──
@@ -484,7 +578,7 @@ class LLMService:
                 resp = self.client.chat.completions.create(
                     model=LLM_MODEL,
                     messages=messages,
-                    max_tokens=2048,
+                    max_tokens=8192,
                     temperature=0,
                     stream=True,
                 )

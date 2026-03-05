@@ -266,3 +266,4 @@ class IngestionStatus(BaseModel):
     pages_processed: int = 0
     current_step: str = ""
     error_message: Optional[str] = None
+    warnings: list[str] = Field(default_factory=list)

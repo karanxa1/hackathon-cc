@@ -47,20 +47,91 @@ const mdComponents: Components = {
   code: ({ className, children }) => {
     const language = /language-(\w+)/.exec(className || "")?.[1] ?? "";
     const codeStr = String(children).replace(/\n$/, "");
+
+    // Direct match: proper ```mermaid fence
     if (language === "mermaid") {
       return <MermaidDiagram code={codeStr} />;
     }
+
+    // Fallback: content starts with "mermaid\n" (LLM put word on its own line)
+    // or content starts with a known diagram keyword (fence lost its language tag)
+    const mermaidKeywords = /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|mindmap|timeline|gitGraph|erDiagram|pie|xychart|quadrantChart)\b/i;
+    const trimmed = codeStr.trimStart();
+
+    if (trimmed.startsWith("mermaid\n") || trimmed.startsWith("mermaid\r\n")) {
+      // Strip the leading "mermaid" line and render the rest
+      const mermaidCode = trimmed.replace(/^mermaid\s*\n/, "").trim();
+      if (mermaidCode && mermaidKeywords.test(mermaidCode)) {
+        return <MermaidDiagram code={mermaidCode} />;
+      }
+    }
+
+    // Content itself is a mermaid diagram (fence had no language or was "text")
+    if ((!language || language === "text") && mermaidKeywords.test(trimmed)) {
+      return <MermaidDiagram code={trimmed} />;
+    }
+
+    // Inline code (no className means inline)
+    if (!className) {
+      return (
+        <code className="px-1.5 py-0.5 rounded bg-surface-100 dark:bg-white/10 font-mono text-[12px] text-primary-700 dark:text-emerald-300">
+          {children}
+        </code>
+      );
+    }
+    // Fenced code block — rendered inside <pre>, keep raw <code>
+    return <code className={className}>{children}</code>;
+  },
+  pre: ({ children }) => {
+    // react-markdown v10 wraps fenced code blocks in <pre><code>...</code></pre>.
+    // Our `code` component returns <MermaidDiagram> for mermaid blocks, but
+    // react-markdown may still wrap it in <pre>, hiding the rendered diagram.
+    // We need to detect mermaid blocks here and pass through directly.
+
+    const child = Array.isArray(children) ? children[0] : children;
+
+    if (child && typeof child === "object" && "props" in child) {
+      const childProps = (child as any).props;
+      const childType = (child as any).type;
+
+      // Case 1: code component already returned a MermaidDiagram
+      if (childType === MermaidDiagram) {
+        return <>{child}</>;
+      }
+
+      // Case 2: The child is a <code> with language-mermaid className
+      // (react-markdown may pass the element before our code component runs)
+      const childClass = childProps?.className || "";
+      if (/language-mermaid/i.test(childClass)) {
+        const rawCode = String(childProps?.children || "").replace(/\n$/, "");
+        return <MermaidDiagram code={rawCode} />;
+      }
+
+      // Case 3: The child's rendered content contains mermaid keywords
+      // This handles cases where the language tag was lost
+      const rawText = String(childProps?.children || "").trimStart();
+      const mermaidKeywords = /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|mindmap|timeline|gitGraph|erDiagram|pie|xychart|quadrantChart)\b/i;
+
+      // Check if content starts with "mermaid\n" (LLM puts word on its own line)
+      if (rawText.startsWith("mermaid\n") || rawText.startsWith("mermaid\r\n")) {
+        const mermaidCode = rawText.replace(/^mermaid\s*\n/, "").trim();
+        if (mermaidCode && mermaidKeywords.test(mermaidCode)) {
+          return <MermaidDiagram code={mermaidCode} />;
+        }
+      }
+
+      // Direct keyword match
+      if (mermaidKeywords.test(rawText)) {
+        return <MermaidDiagram code={rawText.replace(/\n$/, "")} />;
+      }
+    }
+
     return (
-      <code className="px-1.5 py-0.5 rounded bg-surface-100 dark:bg-white/10 font-mono text-[12px] text-primary-700 dark:text-emerald-300">
+      <pre className="my-2 p-3 rounded-xl bg-surface-800 dark:bg-black/80 text-surface-100 text-xs font-mono overflow-x-auto">
         {children}
-      </code>
+      </pre>
     );
   },
-  pre: ({ children }) => (
-    <pre className="my-2 p-3 rounded-xl bg-surface-800 dark:bg-black/80 text-surface-100 text-xs font-mono overflow-x-auto">
-      {children}
-    </pre>
-  ),
   hr: () => <hr className="my-3 border-surface-200 dark:border-white/10" />,
   blockquote: ({ children }) => (
     <blockquote className="pl-3 border-l-2 border-primary-300 dark:border-emerald-500/40 text-surface-600 dark:text-white/60 italic mb-2">

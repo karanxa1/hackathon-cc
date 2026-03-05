@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Loader2,
   FileText,
   Layers,
@@ -146,6 +147,29 @@ export default function IngestionProgress({ status }: IngestionProgressProps) {
             </span>
           </div>
         </div>
+
+        {status.warnings && status.warnings.length > 0 && (
+          <div
+            className="mt-4 rounded-xl px-4 py-3 animate-fade-in space-y-1.5
+              bg-amber-50 border border-amber-200
+              dark:bg-amber-500/[0.07] dark:border-amber-500/20"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 flex-shrink-0 text-amber-500 dark:text-amber-400" />
+              <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                Provider warnings
+              </p>
+            </div>
+            {status.warnings.map((w, i) => (
+              <p
+                key={i}
+                className="text-[11px] leading-relaxed text-amber-600/80 dark:text-amber-400/70 pl-6"
+              >
+                {w}
+              </p>
+            ))}
+          </div>
+        )}
 
         {isFailed && status.error_message && (
           <div

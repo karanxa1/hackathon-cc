@@ -13,17 +13,17 @@ UPLOADS_DIR = BASE_DIR / "uploads"
 # ── Conversational LLM (Local via LM Studio) ─────────────────────────────────
 LLM_API_KEY: str = os.getenv("LLM_API_KEY", "lm-studio")
 LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "http://localhost:1234/v1")
-LLM_MODEL: str = "liquid/lfm2-24b-a2b"
+LLM_MODEL: str = os.getenv("LLM_MODEL", "qwen/qwen3-vl-8b")
 
-# ── Vercel AI Gateway (Cloud OCR) ──────────────────────────────────────────────
-VERCEL_AI_API_KEY: str = os.getenv("VERCEL_AI_API_KEY", "")
-VERCEL_AI_BASE_URL: str = "https://ai-gateway.vercel.sh/v1"
-OCR_MODEL: str = "openai/gpt-5.3-codex"
-
-# ── OpenRouter Fallback OCR ────────────────────────────────────────────────────
+# ── OpenRouter (Primary Cloud OCR) ─────────────────────────────────────────────
 OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-FALLBACK_OCR_MODEL: str = "openai/gpt-5.3-chat"
+OCR_MODEL: str = "openai/gpt-5.3-chat"
+
+# ── Vercel AI Gateway (Fallback OCR) ───────────────────────────────────────────
+VERCEL_AI_API_KEY: str = os.getenv("VERCEL_AI_API_KEY", "")
+VERCEL_AI_BASE_URL: str = "https://ai-gateway.vercel.sh/v1"
+FALLBACK_OCR_MODEL: str = "openai/gpt-5.3-codex"
 
 # ── Ollama (local embeddings only) ───────────────────────────────────────────
 OLLAMA_BASE_URL: str = "http://localhost:11434"
@@ -55,8 +55,8 @@ if not LLM_API_KEY:
         "configured dynamically."
     )
 
-if not VERCEL_AI_API_KEY:
+if not OPENROUTER_API_KEY:
     print(
-        "WARNING: VERCEL_AI_API_KEY is not set. "
+        "WARNING: OPENROUTER_API_KEY is not set. "
         "OCR functionality will not work until this is configured dynamically."
     )

@@ -52,6 +52,7 @@ def _update_status(
     pages_processed: int | None = None,
     current_step: str | None = None,
     error_message: str | None = None,
+    warning: str | None = None,
 ) -> None:
     """Safely mutate the in-memory ingestion status for a PDF."""
     if pdf_name not in _status_store:
@@ -69,6 +70,8 @@ def _update_status(
         entry.current_step = current_step
     if error_message is not None:
         entry.error_message = error_message
+    if warning is not None and warning not in entry.warnings:
+        entry.warnings.append(warning)
 
 
 def _run_ingestion_pipeline(pdf_path: Path, pdf_name: str) -> None:
@@ -116,17 +119,24 @@ def _run_ingestion_pipeline(pdf_path: Path, pdf_name: str) -> None:
             logger.info(
                 "[Ingest] OCR page %d/%d of %s", page_number, total_pages, pdf_name
             )
-            page_data = _ocr_single_page(
+            page_data, was_rate_limited = _ocr_single_page(
                 client, img, pdf_name, page_number, total_pages
             )
             all_page_data[page_idx] = page_data
 
             with progress_lock:
                 pages_done += 1
+                fallback_warning = None
+                if was_rate_limited:
+                    fallback_warning = (
+                        f"Primary OCR provider rate-limited on page {page_number}. "
+                        "Using fallback provider."
+                    )
                 _update_status(
                     pdf_name,
                     pages_processed=pages_done,
                     current_step=f"OCR processed {pages_done}/{total_pages} pages",
+                    warning=fallback_warning,
                 )
 
         _update_status(

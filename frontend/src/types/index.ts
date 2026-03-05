@@ -161,6 +161,7 @@ export interface IngestionStatus {
   pages_processed: number;
   current_step: string;
   error_message: string | null;
+  warnings: string[];
 }
 
 // ── Chat UI models ──────────────────────────────────────────────────────────

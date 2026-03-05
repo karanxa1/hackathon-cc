@@ -1,6 +1,6 @@
 """
 OCR Service – converts PDF pages to images and extracts structured text
-via moonshotai/kimi-k2.5 on OpenRouter.
+via openai/gpt-5.3-chat on OpenRouter (primary), with Vercel AI Gateway fallback.
 """
 
 from __future__ import annotations
@@ -124,19 +124,19 @@ TOKEN-BUDGET RULES  (read carefully)
 
 
 def _get_ocr_client() -> OpenAI:
-    """Create an OpenAI-compatible client pointed at Vercel AI Gateway for OCR."""
+    """Create an OpenAI-compatible client pointed at OpenRouter for OCR (primary)."""
     return OpenAI(
-        base_url=VERCEL_AI_BASE_URL,
-        api_key=VERCEL_AI_API_KEY,
-        max_retries=0,  # Fail fast to trigger OpenRouter fallback immediately on 429
+        base_url=OPENROUTER_BASE_URL,
+        api_key=OPENROUTER_API_KEY,
+        max_retries=0,  # Fail fast to trigger Vercel fallback immediately on 429
     )
 
 
 def _get_fallback_client() -> OpenAI:
-    """Create an OpenAI-compatible client pointed at OpenRouter for OCR fallback."""
+    """Create an OpenAI-compatible client pointed at Vercel AI Gateway for OCR fallback."""
     return OpenAI(
-        base_url=OPENROUTER_BASE_URL,
-        api_key=OPENROUTER_API_KEY,
+        base_url=VERCEL_AI_BASE_URL,
+        api_key=VERCEL_AI_API_KEY,
     )
 
 
@@ -540,7 +540,9 @@ def _build_combined_text(
 
         # Equations inside the diagram
         if d.equations_in_diagram:
-            eqs = [e.strip() for e in d.equations_in_diagram if e.strip().lower() != "none"]
+            eqs = [
+                e.strip() for e in d.equations_in_diagram if e.strip().lower() != "none"
+            ]
             if eqs:
                 block.append(f"Diagram-Equations: {', '.join(eqs)}")
 
@@ -561,28 +563,113 @@ def _build_combined_text(
             else:
                 mtype = "flowchart TD"
 
+            def _to_node_id(label: str) -> str:
+                """Convert any label string to a valid Mermaid node ID."""
+                clean = label.strip().strip("\"'")
+                safe = re.sub(r"[^A-Za-z0-9]+", "_", clean)
+                safe = re.sub(r"_+", "_", safe).strip("_")
+                return safe or "Node"
+
+            def _node(label: str) -> str:
+                """Return a full  NodeID["Label"]  token, or just NodeID if label==id."""
+                clean = label.strip().strip("\"'").strip()
+                if not clean:
+                    return ""
+                node_id = _to_node_id(clean)
+                # Only add a visible label when it differs from the id
+                if node_id != clean:
+                    escaped = clean.replace('"', "'")
+                    return f'{node_id}["{escaped}"]'
+                return node_id
+
             mermaid_lines = ["```mermaid", mtype]
             for arrow in d.arrows:
                 raw = arrow.strip()
                 if not raw:
                     continue
+
                 # Handle legacy "FROM: X → TO: Y — LABEL: Z" format
                 if "FROM:" in raw.upper():
                     m = re.search(
                         r"FROM\s*:\s*(.+?)\s*(?:→|->)\s*TO\s*:\s*(.+?)(?:\s*[—\-]+\s*LABEL\s*:\s*(.+))?$",
-                        raw, re.IGNORECASE,
+                        raw,
+                        re.IGNORECASE,
                     )
                     if m:
-                        src, dst = m.group(1).strip(), m.group(2).strip()
-                        lbl = (m.group(3) or "").strip()
-                        if lbl and lbl.lower() not in ("none", "unlabelled", "unlabeled", ""):
-                            mermaid_lines.append(f'    {src} -- "{lbl}" --> {dst}')
+                        src_node = _node(m.group(1).strip())
+                        dst_node = _node(m.group(2).strip())
+                        lbl = (m.group(3) or "").strip().strip("\"'")
+                        if not src_node or not dst_node:
+                            continue
+                        if lbl and lbl.lower() not in (
+                            "none",
+                            "unlabelled",
+                            "unlabeled",
+                            "",
+                        ):
+                            mermaid_lines.append(
+                                f"    {src_node} -- {lbl} --> {dst_node}"
+                            )
                         else:
-                            mermaid_lines.append(f"    {src} --> {dst}")
+                            mermaid_lines.append(f"    {src_node} --> {dst_node}")
                     else:
                         mermaid_lines.append(f"    {raw}")
-                else:
-                    mermaid_lines.append(f"    {raw}")
+                    continue
+
+                # Handle natural-language arrow: "X leads to Y (labelled L)"
+                nl_m = re.match(
+                    r"^(.+?)\s+leads\s+to\s+(.+?)(?:\s+\(labelled?\s+[\"']?([^\"')]+)[\"']?\))?$",
+                    raw,
+                    re.IGNORECASE,
+                )
+                if nl_m:
+                    src_node = _node(nl_m.group(1).strip())
+                    dst_node = _node(nl_m.group(2).strip())
+                    lbl = (nl_m.group(3) or "").strip().strip("\"'")
+                    if not src_node or not dst_node:
+                        continue
+                    if lbl and lbl.lower() not in (
+                        "none",
+                        "unlabelled",
+                        "unlabeled",
+                        "",
+                    ):
+                        mermaid_lines.append(f"    {src_node} -- {lbl} --> {dst_node}")
+                    else:
+                        mermaid_lines.append(f"    {src_node} --> {dst_node}")
+                    continue
+
+                # Handle Mermaid-style arrows: A --> B  or  A -- label --> B
+                # This also catches quoted variants: "A" --> "B"
+                mermaid_arrow_m = re.match(
+                    r"^(.*?)\s*--\s*([^->][^>]*)?\s*-->\s*(.+)$", raw
+                ) or re.match(r"^(.*?)\s*-->\s*(.+)$", raw)
+                if mermaid_arrow_m:
+                    groups = mermaid_arrow_m.groups()
+                    if len(groups) == 3:
+                        raw_src, lbl, raw_dst = groups
+                    else:
+                        raw_src, raw_dst = groups
+                        lbl = ""
+                    src_node = _node(raw_src.strip())
+                    dst_node = _node(raw_dst.strip())
+                    lbl = (lbl or "").strip().strip("\"'")
+                    if not src_node or not dst_node:
+                        continue
+                    if lbl and lbl.lower() not in (
+                        "none",
+                        "unlabelled",
+                        "unlabeled",
+                        "",
+                    ):
+                        mermaid_lines.append(f"    {src_node} -- {lbl} --> {dst_node}")
+                    else:
+                        mermaid_lines.append(f"    {src_node} --> {dst_node}")
+                    continue
+
+                # Fallback — emit as-is (already valid syntax)
+                mermaid_lines.append(f"    {raw}")
+
             mermaid_lines.append("```")
             block.append("\n".join(mermaid_lines))
 
@@ -660,11 +747,11 @@ def _ocr_single_page(
                     temperature=0.1,
                 )
             except Exception as e:
-                is_429 = "429" in str(e)
-                if is_429:
+                is_rate_limited = "429" in str(e) or "403" in str(e)
+                if is_rate_limited:
                     primary_rate_limited = True
                 logger.warning(
-                    f"Primary OCR failed on page {page_number}: {e}. Trying fallback OpenRouter."
+                    f"Primary OCR failed on page {page_number}: {e}. Trying fallback Vercel AI Gateway."
                 )
                 fallback_client = _get_fallback_client()
                 response = fallback_client.chat.completions.create(
@@ -801,8 +888,8 @@ def ocr_pdf(
     """
     Run full OCR on every page of a PDF.
 
-    Once the primary provider (Vercel AI Gateway) returns a 429 for any page,
-    all subsequent pages are sent directly to the OpenRouter fallback — no
+    Once the primary provider (OpenRouter) returns a 429 for any page,
+    all subsequent pages are sent directly to the Vercel AI Gateway fallback — no
     wasted retry against the rate-limited provider.
 
     Parameters
@@ -846,7 +933,7 @@ def ocr_pdf(
             use_fallback_only = True
             logger.info(
                 f"[OCR] Primary provider rate-limited on page {page_number}. "
-                "Switching all remaining pages to OpenRouter."
+                "Switching all remaining pages to Vercel AI Gateway."
             )
 
         pages.append(page_data)

@@ -5,6 +5,7 @@ import { useDocuments } from "../hooks/useDocuments";
 import { useGlobalIngestion as useIngestion } from "../contexts/IngestionContext";
 import ChatBubble from "../components/ChatBubble";
 import TypingIndicator from "../components/TypingIndicator";
+import { exportChatToPdf } from "../utils/exportChatToPdf";
 import {
   Send,
   Paperclip,
@@ -19,6 +20,7 @@ import {
   AlertCircle,
   Loader2,
   Upload,
+  FileDown,
 } from "lucide-react";
 
 export default function ChatPage() {
@@ -44,13 +46,23 @@ export default function ChatPage() {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [showFilter, setShowFilter] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    // Only auto-scroll if user is already near the bottom (within 150px)
+    const distFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distFromBottom < 150) {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
   }, [messages, isLoading]);
 
   useEffect(() => {
@@ -176,6 +188,18 @@ export default function ChatPage() {
 
   const isEmpty = messages.length === 0;
 
+  const exportToPdf = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      await exportChatToPdf(messages);
+    } catch (err) {
+      console.error("PDF export failed:", err);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const suggestions = [
     "Summarize the key points from my notes",
     "What are the main topics covered?",
@@ -207,7 +231,10 @@ export default function ChatPage() {
       )}
 
       {/* ── Top bar ────────────────────────────────────────────── */}
-      <div className="glass-header flex items-center justify-between px-5 py-3">
+      <div
+        id="chat-topbar"
+        className="glass-header flex items-center justify-between px-5 py-3"
+      >
         <div className="flex items-center gap-3">
           <h2 className="text-sm font-bold text-surface-900 dark:text-white">
             Chat
@@ -292,13 +319,34 @@ export default function ChatPage() {
           )}
 
           {messages.length > 0 && (
-            <button
-              onClick={clearMessages}
-              className="btn-ghost text-xs gap-1.5 px-2.5 py-1.5 rounded-lg text-surface-400 hover:text-red-500 dark:text-white/30 dark:hover:text-red-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Clear</span>
-            </button>
+            <>
+              <button
+                onClick={exportToPdf}
+                disabled={isExporting}
+                className={`btn-ghost text-xs gap-1.5 px-2.5 py-1.5 rounded-lg ${
+                  isExporting
+                    ? "text-primary-500 dark:text-emerald-400 cursor-wait"
+                    : "text-surface-400 hover:text-primary-600 dark:text-white/30 dark:hover:text-emerald-400"
+                }`}
+                title="Export chat as PDF"
+              >
+                {isExporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">
+                  {isExporting ? "Exporting…" : "Export"}
+                </span>
+              </button>
+              <button
+                onClick={clearMessages}
+                className="btn-ghost text-xs gap-1.5 px-2.5 py-1.5 rounded-lg text-surface-400 hover:text-red-500 dark:text-white/30 dark:hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Clear</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -320,7 +368,11 @@ export default function ChatPage() {
       )}
 
       {/* ── Messages area ──────────────────────────────────────── */}
-      <div className="flex-1 overflow-y-auto">
+      <div
+        ref={scrollContainerRef}
+        id="chat-messages"
+        className="flex-1 overflow-y-auto"
+      >
         {isEmpty && !isLoading ? (
           <div className="flex h-full flex-col items-center justify-center px-6 text-center">
             <div className="max-w-lg">
@@ -396,7 +448,7 @@ export default function ChatPage() {
       </div>
 
       {/* ── Input area ─────────────────────────────────────────── */}
-      <div className="glass-input-bar px-4 py-4">
+      <div id="chat-inputbar" className="glass-input-bar px-4 py-4">
         <div className="mx-auto max-w-3xl">
           {/* Pending file chip */}
           {pendingFile && (
